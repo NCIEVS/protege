@@ -51,6 +51,10 @@ public class InferredVirtuosoClassHierarchyProvider extends AbstractOWLObjectHie
         super(manager);
         this.df = manager.getOWLDataFactory();
         this.thing = df.getOWLThing();
+        // Mirror the asserted provider: on every project open drop the previous project's cached
+        // results (including roots cached empty before the graph was configured) and repaint, so the
+        // inferred tree reflects the opened project's /inferred graph without needing a re-classify.
+        TripleStoreContext.getInstance().onConfigure(this::refresh);
     }
 
     // The inferred graph is the project graph with an /inferred suffix, resolved dynamically because

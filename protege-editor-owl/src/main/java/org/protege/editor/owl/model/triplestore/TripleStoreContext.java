@@ -37,6 +37,11 @@ public final class TripleStoreContext {
         onConfigure.add(callback);
     }
 
+    /** Deregister a callback previously added with {@link #onConfigure(Runnable)} (e.g. on view dispose). */
+    public void removeOnConfigure(Runnable callback) {
+        onConfigure.remove(callback);
+    }
+
     /** Point the lazy read model at a project's named graph (called on open-from-server). */
     public void configure(String endpoint, String graph) {
         if (endpoint != null && !endpoint.isEmpty()) {
