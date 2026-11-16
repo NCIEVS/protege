@@ -143,6 +143,10 @@ public class OpenFromServerPanel extends JPanel {
             } else if(authToken.isPresent() && clientSession.hasActiveClient()) {
                 if(((LocalHttpClient) clientSession.getActiveClient()).getClientType() == LocalHttpClient.UserType.ADMIN) {
                     closeDialog();
+                } else {
+                    // A fresh non-admin login must populate the list here; otherwise it only happens on a
+                    // later focusGained, leaving the panel blank until focus returns to it.
+                    loadProjectList();
                 }
             }
         }
@@ -159,8 +163,8 @@ public class OpenFromServerPanel extends JPanel {
             Client client = clientSession.getActiveClient();
             remoteProjectModel.initialize(client);
             if (getFromImport()) {
-            	OWLOntologyID ontologyID = this.editorKit.getModelManager().getActiveOntology().getOntologyID();
-            	remoteProjectModel.removeRemoteProject(ontologyID);
+                OWLOntologyID ontologyID = this.editorKit.getModelManager().getActiveOntology().getOntologyID();
+                remoteProjectModel.removeRemoteProject(ontologyID);
             }
             tblRemoteProjects.changeSelection(0, 0, false, false); // select the first item as default
         }
@@ -248,18 +252,23 @@ public class OpenFromServerPanel extends JPanel {
             dialog.setTitle("Building versioned ontology...");
             Thread.sleep(1000);
             editorKit.getSearchManager().disableIncrementalIndexing();
+            long tBuild = System.currentTimeMillis();
             VersionedOWLOntology vont = httpClient.buildVersionedOntology(serverDocument, owlManager, 
             		pid, editorKit);
 
             // Seed the local search index from the server-built base index before the workspace
             // activates the project (so the plugin finds a populated index instead of building empty).
+            logger.info("[perf] open step buildVersionedOntology: {}ms", System.currentTimeMillis() - tBuild);
+            long tSeed = System.currentTimeMillis();
             seedSearchIndex(httpClient, pid, vont);
+            logger.info("[perf] open step seedSearchIndex: {}ms", System.currentTimeMillis() - tSeed);
 
             progressBar.setValue(80);
             dialog.setTitle("Updating menus and components...."); 
             Thread.sleep(1000);
             long beg = System.currentTimeMillis();
             clientSession.setActiveProject(pid, vont);
+            logger.info("[perf] open step setActiveProject: {}ms", System.currentTimeMillis() - beg);
             System.out.println("It took; " +
             		(System.currentTimeMillis() - beg) + " secs");
             Thread.sleep(1000);
