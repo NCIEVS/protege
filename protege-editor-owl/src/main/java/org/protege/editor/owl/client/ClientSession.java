@@ -182,11 +182,15 @@ public class ClientSession extends OWLEditorKitHook {
         
         
         
+        long tStart = System.currentTimeMillis();
         getEditorKit().getOWLModelManager().setActiveOntology(versionOntology.getOntology());
-        
+        long tSetActive = System.currentTimeMillis();
         getEditorKit().getWorkspace().recheckPlugins();
-        
+        long tRecheck = System.currentTimeMillis();
         fireChangeEvent(EventCategory.OPEN_PROJECT);
+        org.slf4j.LoggerFactory.getLogger(ClientSession.class).info(
+                "[perf] setActiveProject: setActiveOntology={}ms recheckPlugins={}ms fireChangeEvent={}ms",
+                tSetActive - tStart, tRecheck - tSetActive, System.currentTimeMillis() - tRecheck);
 
     }
 

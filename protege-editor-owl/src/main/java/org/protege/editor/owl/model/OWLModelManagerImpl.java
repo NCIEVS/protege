@@ -677,12 +677,18 @@ public class OWLModelManagerImpl extends AbstractModelManager implements OWLMode
         
         this.activeOntology = activeOntology;
         logger.debug("Setting active ontology to " + activeOntology.getOntologyID());
+        long t0 = System.currentTimeMillis();
         rebuildActiveOntologiesCache();
+        long t1 = System.currentTimeMillis();
         // Rebuild entity indices
         entityRenderer.ontologiesChanged();
+        long t2 = System.currentTimeMillis();
         rebuildEntityIndices();
+        long t3 = System.currentTimeMillis();
         // Inform our listeners
         fireEvent(EventType.ACTIVE_ONTOLOGY_CHANGED);
+        logger.info("[perf] setActiveOntology: rebuildCache={}ms renderer={}ms entityIndices={}ms fireActiveChanged={}ms",
+                t1 - t0, t2 - t1, t3 - t2, System.currentTimeMillis() - t3);
     }
 
 

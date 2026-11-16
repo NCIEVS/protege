@@ -15,10 +15,12 @@ import org.protege.editor.owl.OWLEditorKit;
 import org.protege.editor.owl.client.SessionRecorder;
 import org.protege.editor.owl.model.OWLModelManager;
 import org.semanticweb.owlapi.model.AddOntologyAnnotation;
+import org.semanticweb.owlapi.model.IRI;
 import org.semanticweb.owlapi.model.OWLAnnotation;
 import org.semanticweb.owlapi.model.OWLAxiom;
 import org.semanticweb.owlapi.model.OWLClass;
 import org.semanticweb.owlapi.model.OWLDataFactory;
+import org.semanticweb.owlapi.model.OWLEntity;
 import org.semanticweb.owlapi.model.OWLOntology;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +56,12 @@ public final class LazyClassLoader {
 
     private static final String SKOLEM_PREFIX = "urn:skolem:";
     private static final int SCHEMA_SEED_BATCH = 200;
+    // Concurrent CONSTRUCTs for the one-time schema closure; collapses the serial per-query latency
+    // that dominates project open over a high-latency link. Bounded so the endpoint/proxy is not flooded.
+    private static final int SCHEMA_FETCH_PARALLELISM = 6;
+    // rdf:rest hops pulled per query when walking owl:oneOf enumeration lists. Virtuoso plans nested
+    // OPTIONALs cheaply to ~8 hops but degrades sharply beyond (K=8: 0.4s, K=12: 12s), so keep it at 8.
+    private static final int REST_CHAIN_HOPS = 8;
     // Safety cap on the reverse skolem walk (a defined-class intersection list is at most a few
     // dozen conjuncts deep); prevents a runaway if the graph is malformed.
     private static final int REVERSE_WALK_LIMIT = 50;
@@ -307,20 +315,63 @@ public final class LazyClassLoader {
         // reload the schema into this ontology.
         schemaLoaded = false;
         loaded.clear();
+        long schemaStart = System.currentTimeMillis();
         try {
+            // Datatypes are seeded in the background pass (loadDatatypeEnumerationsAsync): their oneOf
+            // enumeration lists are the slowest part of the load and are not needed to render the tree.
             Set<String> seeds = store.selectValues(LazyTripleStore.PREFIXES
                     + "SELECT DISTINCT ?s WHERE { GRAPH <" + store.graph() + "> { ?s a ?t . "
                     + "FILTER(?t IN (owl:AnnotationProperty, owl:ObjectProperty, "
-                    + "owl:DatatypeProperty, rdfs:Datatype)) } }", "s");
-            int count = materialise(fetchClosure(seeds), editorKit);
+                    + "owl:DatatypeProperty)) } }", "s");
+            long tSeeds = System.currentTimeMillis();
+            Model closure = fetchClosure(seeds);
+            long tClosure = System.currentTimeMillis();
+            int count = materialise(closure, editorKit);
+            long tMaterialise = System.currentTimeMillis();
             declareStandardAnnotationProperties(editorKit);
             ensureOntologyAnnotationsLoaded(editorKit);
+            long tEnd = System.currentTimeMillis();
             schemaLoaded = true;
             schemaOntology = active;
-            logger.info("Lazily loaded schema: {} axioms from {} entities", count, seeds.size());
+            logger.info("[perf] schema breakdown: seeds={}ms fetchClosure={}ms materialise={}ms rest={}ms",
+                    tSeeds - schemaStart, tClosure - tSeeds, tMaterialise - tClosure, tEnd - tMaterialise);
+            logger.info("Lazily loaded schema: {} axioms from {} entities in {}ms", count, seeds.size(),
+                    System.currentTimeMillis() - schemaStart);
+            loadDatatypeEnumerationsAsync(editorKit, active);
         } catch (Exception e) {
             logger.error("Failed to lazily load schema", e);
         }
+    }
+
+    // The oneOf enumeration lists are the slowest part of schema load (~30s over the VPN: thousands of
+    // tiny rdf:rest list triples) yet matter only when a datatype's value set is actually inspected, so
+    // load them off the open path. Datatype declarations ride along here, appearing shortly after open
+    // rather than blocking it.
+    private void loadDatatypeEnumerationsAsync(OWLEditorKit editorKit, OWLOntology target) {
+        Thread worker = new Thread(() -> {
+            long t0 = System.currentTimeMillis();
+            try {
+                Set<String> dtSeeds = store.selectValues(LazyTripleStore.PREFIXES
+                        + "SELECT DISTINCT ?s WHERE { GRAPH <" + store.graph() + "> { ?s a rdfs:Datatype } }", "s");
+                if (dtSeeds.isEmpty()) {
+                    return;
+                }
+                Model closure = new LinkedHashModel();
+                closure.addAll(directTriples(dtSeeds));
+                closure.addAll(datatypeClosure());
+                // Skip if the user has since switched/closed the project the sync pass loaded into.
+                if (editorKit.getOWLModelManager().getActiveOntology() != target) {
+                    return;
+                }
+                int count = materialise(closure, editorKit);
+                logger.info("[perf] datatype enumerations: {} axioms from {} datatypes in {}ms",
+                        count, dtSeeds.size(), System.currentTimeMillis() - t0);
+            } catch (Exception e) {
+                logger.error("Failed to load datatype enumerations", e);
+            }
+        }, "datatype-enum-loader");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     /**
@@ -400,6 +451,15 @@ public final class LazyClassLoader {
         Set<OWLAxiom> axioms = new HashSet<>();
         reconstructed.axioms().forEach(axioms::add);
 
+        // Batch-prime display labels for the entities about to be added, in one query, so the per-row
+        // renderer/index label lookups that fire during addAxioms are cache hits rather than one SPARQL
+        // round-trip each -- that per-entity churn is the dominant schema-load cost over a high-latency link.
+        Set<IRI> entityIris = new HashSet<>();
+        for (OWLEntity e : reconstructed.getSignature()) {
+            entityIris.add(e.getIRI());
+        }
+        LazyLabelCache.getInstance().prefetch(entityIris);
+
         OWLModelManager modelManager = editorKit.getOWLModelManager();
         OWLOntology target = modelManager.getActiveOntology();
         SessionRecorder recorder = SessionRecorder.getInstance(editorKit);
@@ -435,15 +495,59 @@ public final class LazyClassLoader {
         if (seeds.isEmpty()) {
             return total;
         }
-        total.addAll(directTriples(seeds));
+        long t0 = System.currentTimeMillis();
         Set<String> seen = new HashSet<>(seeds);
-        Set<String> frontier = newSkolemObjects(total, seen);
+        java.util.Collection<String> frontier = seeds;
+        int levels = 0;
         while (!frontier.isEmpty()) {
-            Model level = directTriples(frontier);
+            Model level = directTriplesRestChain(frontier, REST_CHAIN_HOPS);
             total.addAll(level);
+            // Mark the chain nodes just fetched as seen, so the next frontier is only the chain boundary
+            // (unfetched tails) and each query stays single-node -- the rdf:rest multi-hop already pulled
+            // those K intermediate nodes in this one query, so re-expanding them would just inflate cost.
+            markSkolemSubjectsSeen(level, seen);
             frontier = newSkolemObjects(level, seen);
+            levels++;
         }
+        logger.info("[perf] skolemClosure: {} seeds, {} levels (round-trips), {} triples in {}ms",
+                seeds.size(), levels, total.size(), System.currentTimeMillis() - t0);
         return total;
+    }
+
+    // Mark every skolem subject of the model as seen (already fetched this walk).
+    private void markSkolemSubjectsSeen(Model model, Set<String> seen) {
+        for (Statement st : model) {
+            String s = st.getSubject().stringValue();
+            if (s.startsWith(SKOLEM_PREFIX)) {
+                seen.add(s);
+            }
+        }
+    }
+
+    // Fetch each seed's triples and follow rdf:rest up to {@code hops} in one query (nested OPTIONALs --
+    // Virtuoso plans these cheaply, but rejects rdf:rest* as a transitive path), so long owl:oneOf
+    // enumeration lists are pulled in ceil(N/hops) round-trips instead of one per element. Tiny per
+    // query (one node, few dozen triples), so no truncation risk. Falls back to the plain single-hop
+    // fetch if the chained query returns nothing (e.g. endpoint rejection).
+    private Model directTriplesRestChain(java.util.Collection<String> seeds, int hops) {
+        StringBuilder values = new StringBuilder();
+        for (String seed : seeds) {
+            values.append('<').append(seed).append("> ");
+        }
+        String rest = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>";
+        StringBuilder construct = new StringBuilder("?n0 ?p0 ?o0 . ");
+        StringBuilder where = new StringBuilder("VALUES ?n0 { " + values + "} ?n0 ?p0 ?o0 . ");
+        for (int i = 1; i <= hops; i++) {
+            construct.append("?n").append(i).append(" ?p").append(i).append(" ?o").append(i).append(" . ");
+            where.append("OPTIONAL { ?n").append(i - 1).append(' ').append(rest).append(" ?n").append(i)
+                 .append(" . ?n").append(i).append(" ?p").append(i).append(" ?o").append(i).append(" . ");
+        }
+        for (int i = 0; i < hops; i++) {
+            where.append("} ");
+        }
+        Model m = store.construct(LazyTripleStore.PREFIXES
+                + "CONSTRUCT { " + construct + "} WHERE { GRAPH <" + store.graph() + "> { " + where + "} }");
+        return m.isEmpty() ? directTriples(seeds) : m;
     }
 
     // The not-yet-seen skolem-IRI objects in a model (recorded in {@code seen}) -- the next BFS frontier.
@@ -464,21 +568,73 @@ public final class LazyClassLoader {
     private Model fetchClosure(java.util.Collection<String> seeds) {
         Model total = new LinkedHashModel();
         java.util.List<String> list = new java.util.ArrayList<>(seeds);
+        java.util.List<java.util.List<String>> batches = new java.util.ArrayList<>();
         for (int i = 0; i < list.size(); i += SCHEMA_SEED_BATCH) {
-            total.addAll(directTriples(list.subList(i, Math.min(i + SCHEMA_SEED_BATCH, list.size()))));
+            batches.add(new java.util.ArrayList<>(list.subList(i, Math.min(i + SCHEMA_SEED_BATCH, list.size()))));
         }
-        total.addAll(datatypeClosure());
+        for (Model m : fetchDirectTriplesParallel(batches)) {
+            total.addAll(m);
+        }
         return total;
+    }
+
+    // The seed batches are independent reads; over a high-latency link the serial CONSTRUCTs are the bulk
+    // of project open. Run them concurrently, each against its own short-lived store (a dedicated
+    // connection, so the shared repo's per-route cap does not serialise them). Merge serially since the
+    // rdf4j Model is not thread-safe. On any failure, fall back to a plain serial fetch.
+    private java.util.List<Model> fetchDirectTriplesParallel(java.util.List<java.util.List<String>> batches) {
+        if (batches.size() <= 1) {
+            java.util.List<Model> out = new java.util.ArrayList<>();
+            for (java.util.List<String> b : batches) {
+                out.add(directTriples(b));
+            }
+            return out;
+        }
+        final String ep = TripleStoreContext.getInstance().endpoint();
+        final String g = store.graph();
+        int threads = Math.min(SCHEMA_FETCH_PARALLELISM, batches.size());
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            java.util.List<java.util.concurrent.Future<Model>> futures = new java.util.ArrayList<>();
+            for (final java.util.List<String> batch : batches) {
+                futures.add(pool.submit(() -> {
+                    LazyTripleStore s = new LazyTripleStore(ep, g);
+                    try {
+                        return directTriples(s, batch);
+                    } finally {
+                        s.shutDown();
+                    }
+                }));
+            }
+            java.util.List<Model> out = new java.util.ArrayList<>(futures.size());
+            for (java.util.concurrent.Future<Model> f : futures) {
+                out.add(f.get());
+            }
+            return out;
+        } catch (Exception e) {
+            logger.error("Parallel schema fetch failed; falling back to serial", e);
+            java.util.List<Model> out = new java.util.ArrayList<>();
+            for (java.util.List<String> b : batches) {
+                out.add(directTriples(b));
+            }
+            return out;
+        } finally {
+            pool.shutdown();
+        }
     }
 
     // A batch of seeds' own triples in one CONSTRUCT (no property path -- fast).
     private Model directTriples(java.util.Collection<String> seeds) {
+        return directTriples(store, seeds);
+    }
+
+    private Model directTriples(LazyTripleStore s, java.util.Collection<String> seeds) {
         StringBuilder values = new StringBuilder();
         for (String seed : seeds) {
             values.append('<').append(seed).append("> ");
         }
-        return store.construct(LazyTripleStore.PREFIXES
-                + "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH <" + store.graph() + "> { "
+        return s.construct(LazyTripleStore.PREFIXES
+                + "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH <" + s.graph() + "> { "
                 + "VALUES ?s { " + values + "} ?s ?p ?o } }");
     }
 

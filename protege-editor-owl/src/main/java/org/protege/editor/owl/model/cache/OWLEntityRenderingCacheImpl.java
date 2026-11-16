@@ -67,7 +67,32 @@ public class OWLEntityRenderingCacheImpl implements OWLEntityRenderingCache {
         clear();
         owlModelManager.getOWLEntityRenderer();
         OWLDataFactory factory = owlModelManager.getOWLDataFactory();
-        
+
+        // Prime all entity labels in one batch so the per-entity getRendering calls below are cache
+        // hits rather than one Virtuoso round-trip each (~50 standard entities = ~19s over the VPN).
+        Set<IRI> labelIris = new HashSet<>();
+        labelIris.add(factory.getOWLThing().getIRI());
+        labelIris.add(factory.getOWLNothing().getIRI());
+        labelIris.add(factory.getOWLTopObjectProperty().getIRI());
+        labelIris.add(factory.getOWLBottomObjectProperty().getIRI());
+        labelIris.add(factory.getOWLTopDataProperty().getIRI());
+        labelIris.add(factory.getOWLBottomDataProperty().getIRI());
+        for (OWLOntology ont : owlModelManager.getOntologies()) {
+            for (OWLObjectProperty p : ont.getObjectPropertiesInSignature()) labelIris.add(p.getIRI());
+            for (OWLDataProperty p : ont.getDataPropertiesInSignature()) labelIris.add(p.getIRI());
+            for (OWLIndividual ind : ont.getIndividualsInSignature()) {
+                if (!ind.isAnonymous()) labelIris.add(ind.asOWLNamedIndividual().getIRI());
+            }
+            for (OWLAnnotationProperty p : ont.getAnnotationPropertiesInSignature()) labelIris.add(p.getIRI());
+        }
+        for (IRI iri : OWLRDFVocabulary.BUILT_IN_AP_IRIS) labelIris.add(iri);
+        for (DublinCoreVocabulary v : DublinCoreVocabulary.values()) labelIris.add(v.getIRI());
+        for (OWLDatatype dt : new OWLDataTypeUtils(owlModelManager.getOWLOntologyManager())
+                .getKnownDatatypes(owlModelManager.getActiveOntologies())) {
+            labelIris.add(dt.getIRI());
+        }
+        org.protege.editor.owl.model.triplestore.LazyLabelCache.getInstance().prefetch(labelIris);
+
         addRendering(factory.getOWLThing(), owlClassMap);
         addRendering(factory.getOWLNothing(), owlClassMap);
         addRendering(factory.getOWLTopObjectProperty(), owlObjectPropertyMap);
