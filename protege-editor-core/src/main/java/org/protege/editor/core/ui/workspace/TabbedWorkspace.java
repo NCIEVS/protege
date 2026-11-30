@@ -11,6 +11,7 @@ import javax.swing.JTabbedPane;
 
 import org.protege.editor.core.prefs.Preferences;
 import org.protege.editor.core.prefs.PreferencesManager;
+import org.protege.editor.core.plugin.ExtensionAllowList;
 import org.protege.editor.core.ui.tabbedpane.CloseableTabbedPaneUI;
 import org.protege.editor.core.ui.tabbedpane.WorkspaceTabCloseHandler;
 import org.protege.editor.core.ui.util.ComponentFactory;
@@ -48,7 +49,11 @@ public abstract class TabbedWorkspace extends Workspace {
 
 
     public TabbedWorkspace() {
-        tabbedPane.setUI(new CloseableTabbedPaneUI(CloseableTabbedPaneUI.TabClosability.CLOSABLE, new WorkspaceTabCloseHandler()));
+        // A restricted app has no Window > Tabs menu to reopen a closed tab, so keep its tabs open.
+        CloseableTabbedPaneUI.TabClosability closability = ExtensionAllowList.getInstance().isActive()
+                ? CloseableTabbedPaneUI.TabClosability.NOT_CLOSEABLE
+                : CloseableTabbedPaneUI.TabClosability.CLOSABLE;
+        tabbedPane.setUI(new CloseableTabbedPaneUI(closability, new WorkspaceTabCloseHandler()));
         JPanel tabHolder = new JPanel(new BorderLayout());
         tabHolder.add(tabbedPane);
         setContent(tabbedPane);

@@ -68,11 +68,14 @@ public class PluginExtensionFilter {
         if(extensions == null) {
             return Collections.emptySet();
         }
+        ExtensionAllowList allowList = ExtensionAllowList.getInstance();
         for (IExtension ext : extensions) {
             // check this extension has an identifier
             if (extensionMatcher.matches(ext)){
                 if (ext.getUniqueIdentifier() != null){
-                    result.add(ext);
+                    if (allowList.isAllowed(ext.getUniqueIdentifier())) {
+                        result.add(ext);
+                    }
                 }
                 else{
                     logger.warn("No ID found for {} in bundle: {}", extensionPointId, ext.getContributor().getName());

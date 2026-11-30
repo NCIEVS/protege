@@ -25,6 +25,7 @@ import javax.xml.parsers.ParserConfigurationException;
 import org.protege.editor.core.editorkit.EditorKit;
 import org.protege.editor.core.editorkit.EditorKitFactoryPlugin;
 import org.protege.editor.core.editorkit.EditorKitManager;
+import org.protege.editor.core.plugin.ExtensionAllowList;
 import org.protege.editor.core.editorkit.RecentEditorKitManager;
 import org.protege.editor.core.launcher.Parser;
 import org.protege.editor.core.log.LogBanner;
@@ -405,6 +406,10 @@ public class ProtegeApplication {
     private void checkForUpdates() {
         try {
             logger.info(LogBanner.start("Auto-update Check"));
+            if (ExtensionAllowList.getInstance().isActive()) {
+                logger.info("Auto-update is disabled for this restricted application");
+                return;
+            }
             if (!PluginManager.getInstance().isAutoUpdateEnabled()) {
                 logger.info("Auto-update is disabled");
                 return;

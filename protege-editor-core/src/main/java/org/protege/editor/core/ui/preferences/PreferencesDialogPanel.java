@@ -2,6 +2,7 @@ package org.protege.editor.core.ui.preferences;
 
 import org.protege.editor.core.Disposable;
 import org.protege.editor.core.editorkit.EditorKit;
+import org.protege.editor.core.plugin.ExtensionAllowList;
 import org.protege.editor.core.prefs.Preferences;
 import org.protege.editor.core.prefs.PreferencesManager;
 import org.slf4j.Logger;
@@ -117,6 +118,10 @@ public class PreferencesDialogPanel extends JPanel implements Disposable {
     }
 
     public static void showPreferencesDialog(String selectedPanel, EditorKit editorKit) {
+        // A restricted application loads no preference panels, so there is nothing to show.
+        if (ExtensionAllowList.getInstance().isActive()) {
+            return;
+        }
         final PreferencesDialogPanel preferencesPanel = new PreferencesDialogPanel(editorKit);
         
         JPanel holder = new JPanel(new BorderLayout(4, 4));
