@@ -3,6 +3,7 @@ package org.protege.editor.owl.ui.renderer;
 import org.protege.editor.owl.OWLEditorKit;
 import org.protege.editor.owl.model.OWLModelManager;
 import org.protege.editor.owl.model.inference.ReasonerPreferences.OptionalInferenceTask;
+import org.protege.editor.owl.model.triplestore.InferredUnsatisfiable;
 import org.protege.editor.owl.model.util.OWLUtilities;
 import org.protege.editor.owl.ui.tree.UserRendering;
 import org.semanticweb.owlapi.model.*;
@@ -819,6 +820,10 @@ public class OWLCellRenderer implements TableCellRenderer, TreeCellRenderer, Lis
                     }
                 }
                 else if (highlightUnsatisfiableClasses && curEntity instanceof OWLClass) {
+                    // Lazy model: unsatisfiability comes from the server classify, not the in-client reasoner.
+                    if (InferredUnsatisfiable.contains(curEntity.getIRI())) {
+                        doc.setCharacterAttributes(tokenStartIndex, tokenLength, inconsistentClassStyle, true);
+                    }
                     // If it is a class then paint the word red if the class
                     // is inconsistent
                 	try {

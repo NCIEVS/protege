@@ -913,7 +913,19 @@ public class OWLFrameList<R> extends MList implements LinkedObjectComponent, Dro
         }
 
 
+        private boolean measuring = false;
+
         protected void updateLayoutState() {
+            measuring = true;
+            try {
+                measureCells();
+            }
+            finally {
+                measuring = false;
+            }
+        }
+
+        private void measureCells() {
             cumulativeCellHeight = new int[list.getModel().getSize()];
             /*
                 * If both JList fixedCellWidth and fixedCellHeight have been set,
@@ -982,6 +994,10 @@ public class OWLFrameList<R> extends MList implements LinkedObjectComponent, Dro
 
 
         public Rectangle getCellBounds(JList list, int index1, int index2) {
+            // A renderer asking for bounds mid-measure would restart the measure: N rows -> N^2 renders.
+            if (measuring) {
+                return null;
+            }
             maybeUpdateLayoutState();
             int minIndex = Math.min(index1, index2);
             int maxIndex = Math.max(index1, index2);

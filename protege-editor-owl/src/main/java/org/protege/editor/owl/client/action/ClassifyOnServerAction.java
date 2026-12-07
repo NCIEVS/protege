@@ -19,6 +19,7 @@ import org.protege.editor.owl.client.LocalHttpClient;
 import org.protege.editor.owl.model.event.EventType;
 import org.protege.editor.owl.model.hierarchy.InferredVirtuosoClassHierarchyProvider;
 import org.protege.editor.owl.model.hierarchy.OWLObjectHierarchyProvider;
+import org.protege.editor.owl.model.triplestore.InferredUnsatisfiable;
 import org.semanticweb.owlapi.model.OWLClass;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -77,6 +78,9 @@ public class ClassifyOnServerAction extends AbstractClientAction {
                 status = client.classifyProject(pid);
                 if (status == null) {
                     status = "error";
+                }
+                if ("classified".equals(status)) {
+                    InferredUnsatisfiable.refresh();
                 }
             } catch (Exception ex) {
                 logger.error("Server classification failed", ex);

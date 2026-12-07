@@ -41,11 +41,26 @@ public class InferredHierarchy {
         return equivalents;
     }
 
-    /** The inferred direct named subclass edges as axioms (owl:Thing/Nothing excluded). */
+    /** Classes the curator found unsatisfiable (placed with owl:Nothing), e.g. inheriting disjoint parents. */
+    public Set<OWLClass> getUnsatisfiableClasses() {
+        Set<OWLClass> unsat = new HashSet<>(taxonomy.getBottom().getEquivalents());
+        unsat.removeIf(OWLClass::isOWLNothing);
+        return unsat;
+    }
+
+    /**
+     * The inferred direct named subclass edges as axioms (owl:Thing excluded). An unsatisfiable class
+     * gets the single edge {@code SubClassOf(c, owl:Nothing)}: as bottom, its direct supers are every
+     * leaf in the ontology.
+     */
     public Set<OWLSubClassOfAxiom> toSubClassOfAxioms(OWLDataFactory df) {
         Set<OWLSubClassOfAxiom> axioms = new HashSet<>();
+        Set<OWLClass> unsat = getUnsatisfiableClasses();
+        for (OWLClass c : unsat) {
+            axioms.add(df.getOWLSubClassOfAxiom(c, df.getOWLNothing()));
+        }
         for (OWLClass c : getClasses()) {
-            if (c.isOWLThing() || c.isOWLNothing()) {
+            if (c.isOWLThing() || c.isOWLNothing() || unsat.contains(c)) {
                 continue;
             }
             for (OWLClass sup : getDirectSuperClasses(c)) {
@@ -60,7 +75,7 @@ public class InferredHierarchy {
     /** The inferred equivalence sets as axioms (one per set of size &gt; 1, owl:Thing/Nothing excluded). */
     public Set<OWLEquivalentClassesAxiom> toEquivalentClassesAxioms(OWLDataFactory df) {
         Set<OWLEquivalentClassesAxiom> axioms = new HashSet<>();
-        Set<OWLClass> seen = new HashSet<>();
+        Set<OWLClass> seen = new HashSet<>(getUnsatisfiableClasses());
         for (OWLClass c : getClasses()) {
             if (c.isOWLThing() || c.isOWLNothing() || seen.contains(c)) {
                 continue;

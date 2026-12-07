@@ -368,7 +368,15 @@ public final class LazyClassLoader {
                 if (editorKit.getOWLModelManager().getActiveOntology() != target) {
                     return;
                 }
-                int count = materialise(closure, editorKit);
+                Set<OWLAxiom> axioms = prepare(closure);
+                // Listeners build Swing components on change; adding off the EDT holds the manager's write
+                // lock while they wait for the AWT tree lock, deadlocking against a painting renderer.
+                javax.swing.SwingUtilities.invokeAndWait(() -> {
+                    if (editorKit.getOWLModelManager().getActiveOntology() == target) {
+                        addToActiveOntology(axioms, editorKit);
+                    }
+                });
+                int count = axioms.size();
                 logger.info("[perf] datatype enumerations: {} axioms from {} datatypes in {}ms",
                         count, dtSeeds.size(), System.currentTimeMillis() - t0);
             } catch (Exception e) {
@@ -444,11 +452,18 @@ public final class LazyClassLoader {
 
     /** De-skolemise, parse RDF->OWL and add to the active ontology (recording paused). */
     private int materialise(Model molecule, OWLEditorKit editorKit) throws Exception {
+        Set<OWLAxiom> axioms = prepare(molecule);
+        addToActiveOntology(axioms, editorKit);
+        return axioms.size();
+    }
+
+    // Parse a molecule and prime its labels; safe off the EDT (touches no ontology or Swing state).
+    private Set<OWLAxiom> prepare(Model molecule) throws Exception {
+        Set<OWLAxiom> axioms = new HashSet<>();
         if (molecule.isEmpty()) {
-            return 0;
+            return axioms;
         }
         OWLOntology reconstructed = reconstruct(molecule);
-        Set<OWLAxiom> axioms = new HashSet<>();
         reconstructed.axioms().forEach(axioms::add);
 
         // Batch-prime display labels for the entities about to be added, in one query, so the per-row
@@ -459,7 +474,13 @@ public final class LazyClassLoader {
             entityIris.add(e.getIRI());
         }
         LazyLabelCache.getInstance().prefetch(entityIris);
+        return axioms;
+    }
 
+    private void addToActiveOntology(Set<OWLAxiom> axioms, OWLEditorKit editorKit) {
+        if (axioms.isEmpty()) {
+            return;
+        }
         OWLModelManager modelManager = editorKit.getOWLModelManager();
         OWLOntology target = modelManager.getActiveOntology();
         SessionRecorder recorder = SessionRecorder.getInstance(editorKit);
@@ -469,7 +490,6 @@ public final class LazyClassLoader {
         } finally {
             recorder.startRecording();
         }
-        return axioms.size();
     }
 
     // De-skolemise and parse a fetched molecule back to OWL (the read-side inverse of the commit transform).

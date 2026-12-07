@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Set;
 
 import org.junit.Before;
@@ -132,6 +133,29 @@ public class ProjectClassifierTest {
         assertTrue(axioms.contains(df.getOWLSubClassOfAxiom(lungCarcinoma, lungNeoplasm)));
         assertFalse("owl:Thing edges are excluded",
                 axioms.contains(df.getOWLSubClassOfAxiom(disease, df.getOWLThing())));
+    }
+
+    // Parents in two different domain roots (the NCI "disjoint parents" case) make a class
+    // unsatisfiable; as bottom it would otherwise sit under every leaf.
+    @Test
+    public void unsatisfiableClassGetsOnlyANothingEdge() {
+        OWLClass foo = cls("Foo");
+        add(df.getOWLDeclarationAxiom(foo));
+        add(df.getOWLObjectPropertyDomainAxiom(site, disease));
+        add(df.getOWLObjectPropertyRangeAxiom(site, anatomy));
+        add(df.getOWLSubClassOfAxiom(foo, neoplasm));
+        add(df.getOWLSubClassOfAxiom(foo, lung));
+
+        InferredHierarchy h = classify();
+        assertEquals(Collections.singleton(foo), h.getUnsatisfiableClasses());
+        Set<OWLAxiom> fooAxioms = new HashSet<>();
+        for (OWLAxiom ax : h.toAxioms(df)) {
+            if (ax.getClassesInSignature().contains(foo)) {
+                fooAxioms.add(ax);
+            }
+        }
+        assertEquals(Collections.singleton(df.getOWLSubClassOfAxiom(foo, df.getOWLNothing())), fooAxioms);
+        assertEquals(Collections.singleton(neoplasm), h.getDirectSuperClasses(carcinoma));
     }
 
     // Same answer whether or not the defined class is asserted before the primitive one,
