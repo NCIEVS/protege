@@ -132,6 +132,12 @@ public final class LazyTripleStore {
 
     /** Maps each keyVar value to the first non-null value among valVars (first row wins per key). */
     public Map<String, String> selectMap(String query, String keyVar, String... valVars) {
+        Map<String, String> result = trySelectMap(query, keyVar, valVars);
+        return result != null ? result : new HashMap<>();
+    }
+
+    /** As {@link #selectMap}, but null on error so callers can tell a failure from no matches. */
+    public Map<String, String> trySelectMap(String query, String keyVar, String... valVars) {
         Map<String, String> result = new HashMap<>();
         try (RepositoryConnection conn = getConnection()) {
             TupleQuery tupleQuery = conn.prepareTupleQuery(QueryLanguage.SPARQL, query);
@@ -152,7 +158,8 @@ public final class LazyTripleStore {
                 }
             }
         } catch (Exception e) {
-            logger.error("SELECT failed (returning empty): {}", query, e);
+            logger.error("SELECT failed: {}", query, e);
+            return null;
         }
         return result;
     }

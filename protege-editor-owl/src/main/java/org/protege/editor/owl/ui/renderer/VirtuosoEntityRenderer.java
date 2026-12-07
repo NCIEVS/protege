@@ -7,11 +7,15 @@ import org.semanticweb.owlapi.model.IRI;
 import org.semanticweb.owlapi.model.OWLAnnotationAssertionAxiom;
 import org.semanticweb.owlapi.model.OWLAxiom;
 import org.semanticweb.owlapi.model.OWLDataFactory;
+import org.semanticweb.owlapi.model.OWLEntity;
+import org.semanticweb.owlapi.model.OWLOntology;
 import org.semanticweb.owlapi.model.OWLOntologyChange;
 
+import javax.swing.SwingUtilities;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Entity renderer for the lazy read model: resolves an entity's display label by querying the
@@ -24,9 +28,30 @@ import java.util.Set;
  */
 public class VirtuosoEntityRenderer extends AbstractOWLEntityRenderer {
 
+    private final Consumer<Set<IRI>> labelsArrived = iris -> SwingUtilities.invokeLater(() -> refresh(iris));
+
     @Override
     public void initialise() {
-        // No setup required beyond the shared label cache.
+        LazyLabelCache.getInstance().addListener(labelsArrived);
+    }
+
+    // Labels that failed to load at first were rendered (and cached by the model manager) as codes.
+    private void refresh(Set<IRI> iris) {
+        OWLModelManager manager = getOWLModelManager();
+        if (manager == null) {
+            return;
+        }
+        OWLDataFactory df = manager.getOWLDataFactory();
+        for (IRI iri : iris) {
+            Set<OWLEntity> entities = new HashSet<>();
+            entities.add(df.getOWLClass(iri));
+            for (OWLOntology ont : manager.getActiveOntologies()) {
+                entities.addAll(ont.getEntitiesInSignature(iri));
+            }
+            for (OWLEntity entity : entities) {
+                fireRenderingChanged(entity);
+            }
+        }
     }
 
     @Override
@@ -78,6 +103,7 @@ public class VirtuosoEntityRenderer extends AbstractOWLEntityRenderer {
 
     @Override
     protected void disposeRenderer() {
+        LazyLabelCache.getInstance().removeListener(labelsArrived);
         LazyLabelCache.getInstance().clear();
     }
 }

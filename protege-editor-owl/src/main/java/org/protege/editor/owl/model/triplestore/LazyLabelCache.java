@@ -10,9 +10,17 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * Shared, batch-primeable cache of entity display labels for the lazy read model. Both the entity
@@ -33,17 +41,38 @@ public final class LazyLabelCache {
 
     private static final String RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label";
     private static final int CHUNK = 1000;
+    private static final long RETRY_INITIAL_MS = 2000;
+    private static final long RETRY_MAX_MS = 30000;
 
     private final LazyTripleStore store = new LazyTripleStore();
     private final String prefNameProperty = System.getProperty("nci.tripleStore.prefNameProperty",
             "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#P108");
     private final Map<IRI, String> cache = new ConcurrentHashMap<>();
+    // IRIs whose label query failed: rendered as the short form (uncached) until the retry resolves them.
+    private final Set<IRI> pending = ConcurrentHashMap.newKeySet();
+    private final List<Consumer<Set<IRI>>> listeners = new CopyOnWriteArrayList<>();
+    private final ScheduledExecutorService retryExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "label-cache-retry");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean retryScheduled = new AtomicBoolean(false);
+    private volatile long retryDelayMs = RETRY_INITIAL_MS;
 
     private LazyLabelCache() {
     }
 
     public static LazyLabelCache getInstance() {
         return INSTANCE;
+    }
+
+    /** Notified (off the EDT) with IRIs whose labels arrived after an earlier failed fetch. */
+    public void addListener(Consumer<Set<IRI>> listener) {
+        listeners.add(listener);
+    }
+
+    public void removeListener(Consumer<Set<IRI>> listener) {
+        listeners.remove(listener);
     }
 
     public boolean isConfigured() {
@@ -59,7 +88,9 @@ public final class LazyLabelCache {
         if (cached != null) {
             return cached;
         }
-        prefetch(Collections.singleton(iri));
+        if (!pending.contains(iri)) {
+            prefetch(Collections.singleton(iri));
+        }
         return cache.getOrDefault(iri, iri.getShortForm());
     }
 
@@ -73,16 +104,21 @@ public final class LazyLabelCache {
         }
         List<IRI> missing = new ArrayList<>();
         for (IRI iri : iris) {
-            if (!cache.containsKey(iri)) {
+            if (!cache.containsKey(iri) && !pending.contains(iri)) {
                 missing.add(iri);
             }
         }
         for (int i = 0; i < missing.size(); i += CHUNK) {
-            queryChunk(missing.subList(i, Math.min(i + CHUNK, missing.size())));
+            List<IRI> chunk = missing.subList(i, Math.min(i + CHUNK, missing.size()));
+            if (!queryChunk(chunk)) {
+                pending.addAll(chunk);
+                scheduleRetry();
+            }
         }
     }
 
-    private void queryChunk(List<IRI> iris) {
+    // Returns false if the query failed, leaving the IRIs uncached.
+    private boolean queryChunk(List<IRI> iris) {
         StringBuilder values = new StringBuilder();
         for (IRI iri : iris) {
             values.append('<').append(iri).append("> ");
@@ -93,16 +129,59 @@ public final class LazyLabelCache {
               + "  OPTIONAL { ?s <" + RDFS_LABEL + "> ?label } "
               + "  OPTIONAL { ?s <" + prefNameProperty + "> ?pref } "
               + "} }";
-        Map<String, String> labels = store.selectMap(query, "s", "label", "pref");
+        Map<String, String> labels = store.trySelectMap(query, "s", "label", "pref");
+        if (labels == null) {
+            logger.warn("Label fetch failed for {} IRIs; showing codes and retrying", iris.size());
+            return false;
+        }
         for (IRI iri : iris) {
             String label = labels.get(iri.toString());
             cache.put(iri, label != null ? label : iri.getShortForm());
         }
         logger.debug("Primed {} labels ({} resolved)", iris.size(), labels.size());
+        return true;
+    }
+
+    private void scheduleRetry() {
+        if (retryScheduled.compareAndSet(false, true)) {
+            retryExecutor.schedule(this::retryPending, retryDelayMs, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void retryPending() {
+        retryScheduled.set(false);
+        if (!store.isConfigured()) {
+            pending.clear();
+            return;
+        }
+        List<IRI> batch = new ArrayList<>(pending);
+        Set<IRI> resolved = new HashSet<>();
+        boolean failed = false;
+        for (int i = 0; i < batch.size(); i += CHUNK) {
+            List<IRI> chunk = batch.subList(i, Math.min(i + CHUNK, batch.size()));
+            if (queryChunk(chunk)) {
+                pending.removeAll(chunk);
+                resolved.addAll(chunk);
+            } else {
+                failed = true;
+            }
+        }
+        if (failed) {
+            retryDelayMs = Math.min(retryDelayMs * 2, RETRY_MAX_MS);
+            scheduleRetry();
+        } else {
+            retryDelayMs = RETRY_INITIAL_MS;
+        }
+        if (!resolved.isEmpty()) {
+            for (Consumer<Set<IRI>> listener : listeners) {
+                listener.accept(resolved);
+            }
+        }
     }
 
     public void clear() {
         cache.clear();
+        pending.clear();
     }
 
     /** Whether this annotation property drives the display label (rdfs:label or the NCI pref name). */

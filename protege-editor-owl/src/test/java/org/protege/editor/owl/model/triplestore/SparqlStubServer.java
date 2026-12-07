@@ -54,6 +54,7 @@ public final class SparqlStubServer implements AutoCloseable {
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final String graph;
     private final AtomicInteger requests = new AtomicInteger();
+    private volatile boolean failing;
 
     public SparqlStubServer(String graph) throws IOException {
         this.graph = graph;
@@ -74,6 +75,11 @@ public final class SparqlStubServer implements AutoCloseable {
 
     public int requestCount() {
         return requests.get();
+    }
+
+    /** While set, every request gets an HTTP 503, like an overloaded or unreachable endpoint. */
+    public void setFailing(boolean failing) {
+        this.failing = failing;
     }
 
     /** Store the axioms as the commit path writes them (per-axiom skolemised triples). */
@@ -105,6 +111,11 @@ public final class SparqlStubServer implements AutoCloseable {
 
     private void handle(HttpExchange exchange) throws IOException {
         requests.incrementAndGet();
+        if (failing) {
+            exchange.sendResponseHeaders(503, -1);
+            exchange.close();
+            return;
+        }
         int status = 200;
         String contentType;
         ByteArrayOutputStream out = new ByteArrayOutputStream();
