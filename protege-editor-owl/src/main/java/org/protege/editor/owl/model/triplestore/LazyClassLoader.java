@@ -222,11 +222,7 @@ public final class LazyClassLoader {
         }
         String e = entity.getIRI().toString();
         try {
-            Set<String> owners = new HashSet<>();
-            owners.addAll(subclassChildrenOf(e));
-            owners.addAll(roleFillerOwnersOf(e));
-            owners.addAll(associationSourcesOf(e, associationProps));
-            owners.remove(e);
+            Set<String> owners = referencingClassesOf(e, associationProps);
             OWLDataFactory df = editorKit.getOWLModelManager().getOWLDataFactory();
             for (String iri : owners) {
                 ensureLoaded(df.getOWLClass(org.semanticweb.owlapi.model.IRI.create(iri)), editorKit);
@@ -235,6 +231,15 @@ public final class LazyClassLoader {
         } catch (Exception ex) {
             logger.error("Failed to prime referencing classes of {}", e, ex);
         }
+    }
+
+    Set<String> referencingClassesOf(String e, java.util.Collection<String> associationProps) {
+        Set<String> owners = new HashSet<>();
+        owners.addAll(subclassChildrenOf(e));
+        owners.addAll(roleFillerOwnersOf(e));
+        owners.addAll(associationSourcesOf(e, associationProps));
+        owners.remove(e);
+        return owners;
     }
 
     // Named classes that assert {@code entity} as a direct superclass.
@@ -416,9 +421,7 @@ public final class LazyClassLoader {
             return;
         }
         try {
-            Model prepared = deskolemise(molecule);
-            declareAnnotationProperties(prepared);
-            OWLOntology reconstructed = OwlRdfIO.load(new ByteArrayInputStream(toRdfXml(prepared)));
+            OWLOntology reconstructed = reconstruct(molecule);
             SessionRecorder recorder = SessionRecorder.getInstance(editorKit);
             recorder.stopRecording();
             try {
@@ -444,10 +447,7 @@ public final class LazyClassLoader {
         if (molecule.isEmpty()) {
             return 0;
         }
-        Model prepared = deskolemise(molecule);
-        declareAnnotationProperties(prepared);
-        byte[] rdfxml = toRdfXml(prepared);
-        OWLOntology reconstructed = OwlRdfIO.load(new ByteArrayInputStream(rdfxml));
+        OWLOntology reconstructed = reconstruct(molecule);
         Set<OWLAxiom> axioms = new HashSet<>();
         reconstructed.axioms().forEach(axioms::add);
 
@@ -470,6 +470,13 @@ public final class LazyClassLoader {
             recorder.startRecording();
         }
         return axioms.size();
+    }
+
+    // De-skolemise and parse a fetched molecule back to OWL (the read-side inverse of the commit transform).
+    OWLOntology reconstruct(Model molecule) throws Exception {
+        Model prepared = deskolemise(molecule);
+        declareAnnotationProperties(prepared);
+        return OwlRdfIO.load(new ByteArrayInputStream(toRdfXml(prepared)));
     }
 
     /**
@@ -650,7 +657,7 @@ public final class LazyClassLoader {
         return skolemClosure(entries);
     }
 
-    private Model fetchMolecule(String classIri) {
+    Model fetchMolecule(String classIri) {
         Model total = new LinkedHashModel();
         total.addAll(closure(classIri));
         // Reified owl:Axiom nodes annotate the class via owl:annotatedSource (synonym/definition

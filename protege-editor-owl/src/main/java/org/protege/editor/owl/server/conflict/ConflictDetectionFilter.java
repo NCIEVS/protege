@@ -126,7 +126,7 @@ public class ConflictDetectionFilter extends ServerFilterAdapter {
      * is not an axiom change, signalling the caller to fall back to the coarse global gate rather
      * than risk missing a conflict.
      */
-    private Optional<Set<IRI>> touchedEntities(List<OWLOntologyChange> changes) {
+    static Optional<Set<IRI>> touchedEntities(List<OWLOntologyChange> changes) {
         Set<IRI> subjects = new HashSet<>();
         for (OWLOntologyChange change : changes) {
             if (!change.isAxiomChange()) {
@@ -137,7 +137,7 @@ public class ConflictDetectionFilter extends ServerFilterAdapter {
         return Optional.of(subjects);
     }
 
-    private void addSubjects(OWLAxiom axiom, Set<IRI> out) {
+    private static void addSubjects(OWLAxiom axiom, Set<IRI> out) {
         if (axiom instanceof OWLSubClassOfAxiom) {
             OWLClassExpression sub = ((OWLSubClassOfAxiom) axiom).getSubClass();
             if (!sub.isAnonymous()) {
@@ -165,7 +165,7 @@ public class ConflictDetectionFilter extends ServerFilterAdapter {
         axiom.signature().forEach(entity -> out.add(entity.getIRI()));
     }
 
-    private void addNamedClassIris(Stream<OWLClassExpression> expressions, Set<IRI> out) {
+    private static void addNamedClassIris(Stream<OWLClassExpression> expressions, Set<IRI> out) {
         expressions.filter(expression -> !expression.isAnonymous())
                 .forEach(expression -> out.add(expression.asOWLClass().getIRI()));
     }
